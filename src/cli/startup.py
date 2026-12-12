@@ -169,7 +169,7 @@ def _handleDependencies(args):
     from src.infra.getFFMPEG import remove_readonly
 
     legacyFFMPEG = os.path.join(cs.WHEREAMIRUNFROM, "ffmpeg")
-    if os.path.isdir(legacyFFMPEG):
+    if not cs.MANAGED_PROFILE and os.path.isdir(legacyFFMPEG):
         try:
             shutil.rmtree(legacyFFMPEG, onerror=remove_readonly)
             logging.info(f"Removed legacy FFmpeg folder: {legacyFFMPEG}")
@@ -218,9 +218,15 @@ def _handleDependencies(args):
 
     from src.infra.dependencyHandler import getDependencyProfile
 
-    args.dependency_profile = getDependencyProfile(cs.SYSTEM, supportsCuda, isRocm)
+    args.dependency_profile = cs.MANAGED_PROFILE or getDependencyProfile(
+        cs.SYSTEM, supportsCuda, isRocm
+    )
 
-    if args.download_requirements is None and not args.cleanup:
+    if (
+        not cs.MANAGED_PROFILE
+        and args.download_requirements is None
+        and not args.cleanup
+    ):
         _ensureDependenciesOrExit()
 
     _useCertifiWithoutSystemCertificates()

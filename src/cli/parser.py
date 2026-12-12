@@ -3,6 +3,7 @@ import os
 import sys
 from difflib import get_close_matches
 
+import src.constants as cs
 from src.cli.stageOrder import SceneChangeAction, childFlag, removedFlag, stageFlag
 from src.io.getVideoMetadata import parseTrimArg
 from src.version import __version__
@@ -1657,7 +1658,9 @@ def _addMiscOptions(argParser):
         const="",
         default=None,
         metavar="PROFILE",
-        help=(
+        help=argparse.SUPPRESS
+        if cs.MANAGED_PROFILE
+        else (
             "Download dependencies for a runtime profile. Supported profiles: "
             "windows-cuda, windows-lite, windows-rocm, linux-cuda, linux-lite, "
             "linux-rocm, macos-mps, macos-lite. When used "
@@ -1674,5 +1677,7 @@ def _addMiscOptions(argParser):
     miscGroup.add_argument(
         "--cleanup",
         action="store_true",
-        help="Remove unused libraries from the script, in case if there were migrations or changes in the script",
+        help=argparse.SUPPRESS
+        if cs.MANAGED_PROFILE
+        else "Remove unused libraries from the script, in case if there were migrations or changes in the script",
     )

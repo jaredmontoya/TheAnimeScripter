@@ -4,12 +4,17 @@ import importlib.util
 import os
 import sys
 
+import src.constants as cs
 from src.infra.logAndPrint import logAndPrint
 
-# src/model/registry.py -> the directory that holds `src`
-weightsBaseDir = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), os.pardir, os.pardir)
-)
+if cs.MANAGED_PROFILE:
+    dataHome = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    weightsBaseDir = os.path.join(dataHome, "theanimescripter")
+else:
+    # src/model/registry.py -> the directory that holds `src`
+    weightsBaseDir = os.path.abspath(
+        os.path.join(os.path.dirname(__file__), os.pardir, os.pardir)
+    )
 weightsDir = os.path.join(weightsBaseDir, "weights")
 
 TASURL = "https://github.com/NevermindNilas/TAS-Models-Host/releases/download/main/"

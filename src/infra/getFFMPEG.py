@@ -105,6 +105,15 @@ def ensureFFMPEG() -> None:
     this module was pinned to. ffmpegNeedsInstall also replaces an install
     whose build stamp is missing or names a different build.
     """
+    if cs.MANAGED_PROFILE:
+        systemFfmpeg = findSystemFfmpeg()
+        if systemFfmpeg is None:
+            raise RuntimeError(
+                "The installed package requires ffmpeg and ffprobe on PATH"
+            )
+        cs.FFMPEGPATH, cs.FFPROBEPATH = systemFfmpeg
+        return
+
     probeDir = os.path.dirname(cs.FFPROBEPATH)
     if probeDir and probeDir not in os.environ["PATH"].split(os.pathsep):
         os.environ["PATH"] += os.pathsep + probeDir

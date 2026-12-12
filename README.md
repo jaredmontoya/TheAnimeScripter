@@ -117,6 +117,24 @@ tas --input clip.mp4 --depth_method video_small_v2
 `--input` also takes folders, `;`-separated lists, `.txt` batch files and URLs. Run `tas --list_methods` to explore, or `tas -h` for every option. Stages run in the order you type them (`--upscale --interpolate` upscales first), any stage can be typed again, and each takes its settings as values (`--upscale span 2x`, `--interpolate rife4.26 3x`, `--resize 1440p`); the `--upscale_method`-style flags still work. See PARAMETERS.MD, Stages and values.
 
 <details>
+<summary><b>Linux x86_64 with Nix</b></summary>
+
+From a checkout with flakes enabled, choose one profile:
+
+```sh
+nix run . -- --help                                   # Lite: CPU and NCNN/Vulkan
+nix run .#lite -- --input episode.mp4 --upscale span-ncnn
+nix run .#cuda -- --input episode.mp4 --upscale shufflecugan-kernel
+nix run .#rocm -- --input episode.mp4 --upscale shufflecugan-rocm
+```
+
+The CUDA and experimental ROCm profiles are multi-gigabyte downloads and need compatible GPU drivers on the host. Nix supplies Python 3.14, the selected dependencies, FFmpeg and ffprobe. Switch profiles with the flake selector, not `--download_requirements` or `--cleanup`. Models still download on first use.
+
+Use `nix build .#lite` for `./result/bin/tas`, or see [Building with Nix](BUILD.md#building-with-nix) for development and cache locations.
+
+</details>
+
+<details>
 <summary><b>Run from source</b></summary>
 
 TAS targets **Python 3.14**. Install the base requirements plus the profile for your platform:

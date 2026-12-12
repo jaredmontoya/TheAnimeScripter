@@ -58,6 +58,11 @@ src/cleanup.py
 
 # Extra json
 *.json
+!/nix/requirements-lock.json
+
+# Nix build output links
+/result
+/result-*
 
 # 7zr
 7zr.exe

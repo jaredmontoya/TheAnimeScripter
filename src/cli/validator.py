@@ -1285,6 +1285,12 @@ def prepareRuntimeArgs(args, outputPath, parser):
     args = config.args
     cs.TRT_OPT_LEVEL = args.trt_opt_level
 
+    if cs.MANAGED_PROFILE and (args.download_requirements is not None or args.cleanup):
+        parser.error(
+            f"Dependencies for {cs.MANAGED_PROFILE} are managed externally. "
+            "Select a different package to change profiles."
+        )
+
     if args.download_requirements is not None:
         from src.infra.dependencyHandler import DependencyChecker
 

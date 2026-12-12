@@ -7,8 +7,11 @@ They're defined here to avoid populating the code with excessive arguments
 and to improve code readability.
 """
 
-# Core system paths
-WHEREAMIRUNFROM: str = ""  # Path to the main script directory
+import os
+
+# Externally packaged installations have a fixed profile and read-only sources.
+MANAGED_PROFILE = os.environ.get("TAS_MANAGED_PROFILE")
+WHEREAMIRUNFROM: str = ""  # Writable runtime directory (normally beside main.py)
 SYSTEM: str = ""  # Operating system identifier (Windows/Linux/macOS)
 LOG_PATH: str = ""  # Backend log file path initialized by main()
 

@@ -1097,7 +1097,13 @@ def main():
         from platform import system
 
         cs.SYSTEM = system()
-        cs.WHEREAMIRUNFROM = os.path.dirname(os.path.abspath(__file__))
+        if cs.MANAGED_PROFILE:
+            stateHome = os.environ.get("XDG_STATE_HOME") or os.path.expanduser(
+                "~/.local/state"
+            )
+            cs.WHEREAMIRUNFROM = os.path.join(stateHome, "theanimescripter")
+        else:
+            cs.WHEREAMIRUNFROM = os.path.dirname(os.path.abspath(__file__))
         os.makedirs(cs.WHEREAMIRUNFROM, exist_ok=True)
 
         # A long-lived helper a front end talks to over stdin/stdout, not a
@@ -1119,7 +1125,7 @@ def main():
                     raise
                 return
 
-        baseOutputPath = os.path.dirname(os.path.abspath(__file__))
+        baseOutputPath = os.getcwd() if cs.MANAGED_PROFILE else cs.WHEREAMIRUNFROM
 
         # Keep a single backend log in the runtime directory. Adobe Edition can
         # launch TAS repeatedly while rendering, so PID-suffixed logs quickly

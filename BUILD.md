@@ -7,6 +7,31 @@
 
 The build does not need FFmpeg on the build machine, and deliberately does not bundle it: FFmpeg is GPL, so shipping it inside a release asset would make TAS a redistributor. TAS itself decodes and encodes through the `nelux` wheel, which carries its own FFmpeg libraries; only YouTube URL inputs need the FFmpeg executables (for yt-dlp), which TAS obtains on first use — Windows and Linux download them, macOS installs them via Homebrew.
 
+## Building with Nix
+
+The flake packages the CLI from this checkout, not the portable archive. It targets `x86_64-linux`, the Linux platform supported by the native Python 3.14 wheels. With `nix-command` and `flakes` enabled:
+
+```sh
+nix build                         # same as .#lite
+./result/bin/tas --version
+nix develop -c python main.py -h  # run the working tree
+nix flake check                   # check the locks and run a CPU dedup encode
+```
+
+`nix build`, `nix run` and `nix develop` accept the same selectors. Pick one; the PyTorch binaries are not interchangeable.
+
+| Selector | Backend | Approximate runtime closure |
+|---|---|---:|
+| `.#lite` (default) | CPU PyTorch and NCNN/Vulkan | 1.9 GiB |
+| `.#cuda` | NVIDIA CUDA, TAS kernels, TensorRT and Maxine, plus NCNN/Vulkan | 11.5 GiB |
+| `.#rocm` | AMD HIP (experimental), plus NCNN/Vulkan | 18.4 GiB |
+
+These sizes include dependencies but not model weights or build-time downloads. The host supplies the GPU driver and device access. On NixOS, enable graphics and the appropriate driver; on other distributions the host driver libraries must be visible to the Nix process.
+
+The package and development shell use `TAS_MANAGED_PROFILE` to disable the portable installer. They use FFmpeg and ffprobe from Nix, save output under `./output` by default, download models to `${XDG_DATA_HOME:-~/.local/share}/theanimescripter/weights`, and write logs and metadata under `${XDG_STATE_HOME:-~/.local/state}/theanimescripter`.
+
+`flake.lock` pins the toolchain. After changing `requirements.txt` or any `extra-requirements-linux*.txt`, run `nix develop -c python nix/lock.py` and commit the updated `nix/requirements-lock.json`. This resolves all three profiles with uv and may download several GB to hash the ROCm wheels. Nix fetches only the selected artifacts by hash and installs them offline.
+
 ## Build Process
 
 ### Quick Start
