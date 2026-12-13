@@ -2,9 +2,12 @@
   pkgs,
   profile,
   lock,
+  maxineSm86 ? false,
 }:
+assert maxineSm86 -> profile == "cuda";
 let
   inherit (pkgs) lib;
+  name = profile + lib.optionalString maxineSm86 "-experimental";
   python = pkgs.python314;
   buildPython = python.withPackages (ps: [
     ps.pip
@@ -37,6 +40,17 @@ let
     done < <(find "$out/${python.sitePackages}" -type f -executable -print0)
   '';
   site = "${venv}/${python.sitePackages}";
+  # nvvfx eagerly loads every plugin on import, even for VSR alone. Defer
+  # just VFG to the TAS loader so a preceding restore/upscale cannot pin
+  # the stock plugin first. Share the entire CUDA environment by symlink.
+  maxineOverlay = pkgs.runCommand "tas-maxine-sm86" { } ''
+    mkdir -p "$out/nvvfx/libs"
+    cp -rs ${site}/nvvfx/. "$out/nvvfx/"
+    ln -s ${site}/nvidia_vfx.libs "$out/"
+    mv "$out/nvvfx/libs/libnvVFXVideoFrameGeneration.so" "$out/"
+    cp ${./maxine_sm86.py} "$out/tas_maxine_sm86.py"
+    ${python}/bin/python "$out/tas_maxine_sm86.py"
+  '';
   tools =
     with pkgs;
     [
@@ -60,6 +74,9 @@ let
     export SSL_CERT_FILE="''${SSL_CERT_FILE:-${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt}"
     export PATH="${venv}/bin:${lib.makeBinPath tools}:$PATH"
     export LD_LIBRARY_PATH="${lib.makeLibraryPath libs}:${site}/torch/lib:/run/opengl-driver/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  ''
+  + lib.optionalString maxineSm86 ''
+    export PYTHONPATH="${maxineOverlay}"
   ''
   + lib.optionalString (profile == "cuda") ''
     # Triton's fallback probes /sbin/ldconfig, which doesn't exist on NixOS.
@@ -86,7 +103,7 @@ let
     builtins.match ''__version__ = "([^"]+)"[[:space:]]*'' (builtins.readFile ../src/version.py)
   );
   package = pkgs.writeTextFile {
-    pname = "theanimescripter-${profile}";
+    pname = "theanimescripter-${name}";
     inherit version;
     destination = "/bin/tas";
     executable = true;
@@ -96,7 +113,7 @@ let
       exec ${venv}/bin/python ${source}/main.py "$@"
     '';
     meta = {
-      description = "TheAnimeScripter video enhancement CLI (linux-${profile})";
+      description = "TheAnimeScripter video enhancement CLI (linux-${name})";
       homepage = "https://github.com/NevermindNilas/TheAnimeScripter";
       license = lib.licenses.agpl3Plus;
       platforms = [ "x86_64-linux" ];
@@ -106,7 +123,7 @@ in
 {
   inherit package;
   shell = pkgs.mkShell {
-    name = "tas-${profile}-dev";
+    name = "tas-${name}-dev";
     packages = with pkgs; [
       package
       uv

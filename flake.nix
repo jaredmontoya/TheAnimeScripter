@@ -11,9 +11,17 @@
       pkgs = nixpkgs.legacyPackages.${system};
       inherit (pkgs) lib;
       lock = lib.importJSON ./nix/requirements-lock.json;
-      profiles = lib.genAttrs [ "lite" "cuda" "rocm" ] (
-        profile: import ./nix/profile.nix { inherit pkgs profile lock; }
-      );
+      profiles =
+        lib.genAttrs [ "lite" "cuda" "rocm" ] (
+          profile: import ./nix/profile.nix { inherit pkgs profile lock; }
+        )
+        // {
+          cuda-experimental = import ./nix/profile.nix {
+            inherit pkgs lock;
+            profile = "cuda";
+            maxineSm86 = true;
+          };
+        };
       withDefault = f: lib.mapAttrs (_: f) profiles // { default = f profiles.lite; };
     in
     {

@@ -414,7 +414,7 @@ Everything else warns and runs one frame at a time: `-directml`, `-openvino`, `-
 | **distildrba-lite** | ⚡⚡ | ⭐⭐⭐ | 4GB | Lighter DRBA variant | CUDA, Kernel, ROCm, TRT |
 | **gmfss-kernel** | ¼⚡ | ⭐⭐⭐⭐⭐ | 0.9GB | GMFSS Fortuna (union): transformer optical flow + forward warping. Needs an RTX 30 or newer, no other backend. Ignores `--ensemble`, `--dynamic_scale` and `--static_step`. Above 1920×1080 its optical flow runs at half resolution | Kernel |
 | **gmfss_lite-kernel** | ⚡ | ⭐⭐⭐⭐⭐ | 0.9GB | `gmfss-kernel` with its frame-fusion network in int8: 17–27% less time at 2x, 26–33% at 4x, visually the same (~52 dB from `gmfss-kernel`) | Kernel |
-| **maxine-low / -medium / -high** | varies | varies | varies | NVIDIA Maxine Video Frame Generation (SDK-provided, no download). RTX 40/50 (Ada, Blackwell) only; fp32 internally; ignores `--ensemble`. Holds on shot changes it detects itself | CUDA (NVIDIA-only, no ROCm) |
+| **maxine-low / -medium / -high** | varies | varies | varies | NVIDIA Maxine Video Frame Generation (SDK-provided, no download). RTX 40/50, Hopper on Linux, or [experimental SM86 on Linux with Nix](BUILD.md#experimental-maxine-frame-generation-on-ampere); fp32 internally; ignores `--ensemble`. Holds on shot changes it detects itself | CUDA (NVIDIA-only, no ROCm) |
 
 - **Suffix required:** `rife` (an alias for `rife4.22`) and `rife4.15` have no plain CUDA choice; add one of the listed suffixes (`rife-tensorrt`, `rife4.15-directml`).
 - **`rife4.26-ultra`** runs `rife4.26-heavy`'s weights as four flipped views (as-is, left-right, top-bottom, both), averaged after every block and finished with a sharper Catmull-Rom warp. VRAM is about 4 GB at 1080p and 21 GB at 4K. It cannot fix very large motion.

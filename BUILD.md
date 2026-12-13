@@ -24,6 +24,7 @@ nix flake check                   # check the locks and run a CPU dedup encode
 |---|---|---:|
 | `.#lite` (default) | CPU PyTorch and NCNN/Vulkan | 1.9 GiB |
 | `.#cuda` | NVIDIA CUDA, TAS kernels, TensorRT and Maxine, plus NCNN/Vulkan | 11.5 GiB |
+| `.#cuda-experimental` | Same CUDA dependencies, plus opt-in Maxine frame generation on SM86 | 11.5 GiB |
 | `.#rocm` | AMD HIP (experimental), plus NCNN/Vulkan | 18.4 GiB |
 
 These sizes include dependencies but not model weights or build-time downloads. The host supplies the GPU driver and device access. On NixOS, enable graphics and the appropriate driver; on other distributions the host driver libraries must be visible to the Nix process.
@@ -31,6 +32,24 @@ These sizes include dependencies but not model weights or build-time downloads. 
 The package and development shell use `TAS_MANAGED_PROFILE` to disable the portable installer. They use FFmpeg and ffprobe from Nix, save output under `./output` by default, download models to `${XDG_DATA_HOME:-~/.local/share}/theanimescripter/weights`, and write logs and metadata under `${XDG_STATE_HOME:-~/.local/state}/theanimescripter`.
 
 `flake.lock` pins the toolchain. After changing `requirements.txt` or any `extra-requirements-linux*.txt`, run `nix develop -c python nix/lock.py` and commit the updated `nix/requirements-lock.json`. This resolves all three profiles with uv and may download several GB to hash the ROCm wheels. Nix fetches only the selected artifacts by hash and installs them offline.
+
+### Experimental Maxine frame generation on Ampere
+
+For **Linux NVIDIA GPUs with compute capability 8.6** (including GeForce RTX 30), try a short clip first:
+
+```sh
+nix run .#cuda-experimental -- --input clip.mkv --interpolate maxine-high 2x --scenechange
+# For animation with repeated drawings, use this instead:
+nix run .#cuda-experimental -- --input clip.mkv --smooth_dedup maxine-high 2x --scenechange
+```
+
+`maxine-low`, `maxine-medium` and `maxine-high` were tested on an RTX 3080 Laptop GPU with driver 620.85.02. NVIDIA does **not** support this configuration. Other drivers or GPUs may fail or produce incorrect frames. Use `.#cuda` with RIFE to opt out. Maxine upscaling, denoising and deblurring do not need the adapter.
+
+Like the [Windows VFG experiment](https://github.com/o5-null/vs-framegen/blob/main/docs/smv-vfg-sm86-unlock.md), the [Linux adapter](nix/maxine_sm86.py) selects the Ada kernels and relabels them for SM86 without translating their instructions. This is different from [DLSS-G on Linux](https://github.com/dniminenn/dlssg-open): the Maxine plugin has no native SM86 kernels to select.
+
+The experimental build checks the exact Linux `nvidia-vfx` 0.2.0.0 plugin and the adapted image by SHA-256. A changed SDK fails the build until revalidated. Only when TAS requests frame generation on SM86 does it load a private copy from a temporary directory, then unlink it. `TMPDIR` needs about 210 MiB free and must permit loading shared libraries. No modified NVIDIA binary is included in the package, and neither the driver nor the installed wheel is changed. Review the SDK terms before use.
+
+To check actual interpolation on your GPU, run `nix develop .#cuda-experimental -c python -m nix.check_maxine_sm86`. It compares three generated positions in a 1080p pan to known reference frames in each quality mode.
 
 ## Build Process
 

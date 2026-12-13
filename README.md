@@ -82,7 +82,7 @@ Models download on first use, so the first run with a new model takes longer.
 | Apple Silicon (M1+) | `-mps` |
 | Anything with Vulkan | `-ncnn`: RIFE, `shufflecugan` and `span`, on AMD, Intel and NVIDIA GPUs |
 
-NVIDIA Maxine methods need an RTX card (Frame Generation needs an RTX 40 or 50).
+NVIDIA Maxine methods need an RTX card. Frame Generation normally needs an RTX 40 or 50; the Linux Nix flake has an [experimental RTX 30 option](BUILD.md#experimental-maxine-frame-generation-on-ampere).
 
 ## 🚀 Quick start
 
@@ -125,6 +125,7 @@ From a checkout with flakes enabled, choose one profile:
 nix run . -- --help                                   # Lite: CPU and NCNN/Vulkan
 nix run .#lite -- --input episode.mp4 --upscale span-ncnn
 nix run .#cuda -- --input episode.mp4 --upscale shufflecugan-kernel
+nix run .#cuda-experimental -- --input episode.mp4 --interpolate maxine-high 2x --scenechange
 nix run .#rocm -- --input episode.mp4 --upscale shufflecugan-rocm
 ```
 

@@ -1,9 +1,11 @@
 import logging
 import platform
+from importlib import import_module
+from importlib.util import find_spec
 
 import torch
 
-from src.constants import ADOBE
+from src.constants import ADOBE, MANAGED_PROFILE
 from src.infra.isCudaInit import CudaChecker
 from src.interpolate._timesteps import interpolateTimestep
 
@@ -11,13 +13,15 @@ if ADOBE:
     from src.server.aeComms import progressState
 
 
-def _isSupportedGpu(capability, system):
+def _isSupportedGpu(capability, system, *, experimental=False):
     """VFX SDK 1.3 ships Video Frame Generation for Ada and Blackwell, plus
     Hopper on Linux. Anything else fails NvVFX_Load with an opaque
     "unknown error (code -1999)", so check up front instead."""
     if capability == (8, 9) or capability[0] >= 10:
         return True
-    return capability == (9, 0) and system == "Linux"
+    return system == "Linux" and (
+        capability == (9, 0) or (experimental and capability == (8, 6))
+    )
 
 
 class MaxineInterpolate:
@@ -30,7 +34,7 @@ class MaxineInterpolate:
     API hard limits (VFX SDK 1.3):
       - Inputs are two (3, H, W) float32 CUDA frames; output is the same shape
       - Input dimensions are fixed at load()
-      - Ada / Blackwell GPUs (Hopper on Linux) only
+      - Ada / Blackwell GPUs (Hopper on Linux); experimental SM86 on Nix
       - On a pair it detects as a shot change, the SDK skips interpolation and
         returns the current frame -- the same hold --scenechange produces.
 
@@ -75,7 +79,14 @@ class MaxineInterpolate:
         deviceIdx = self.device.index if self.device.index is not None else 0
 
         capability = tuple(torch.cuda.get_device_capability(deviceIdx))
-        if not _isSupportedGpu(capability, platform.system()):
+        system = platform.system()
+        # Only the experimental Nix overlay defers loading the VFG plugin.
+        experimental = (
+            system == "Linux"
+            and MANAGED_PROFILE == "linux-cuda"
+            and find_spec("tas_maxine_sm86") is not None
+        )
+        if not _isSupportedGpu(capability, system, experimental=experimental):
             raise RuntimeError(
                 "NVIDIA Maxine frame generation requires an Ada or Blackwell GPU "
                 "(RTX 40/50 series; Hopper on Linux); "
@@ -95,6 +106,10 @@ class MaxineInterpolate:
             raise RuntimeError(
                 "NVIDIA Maxine frame generation needs nvidia-vfx 0.2.0.0 or newer."
             ) from e
+
+        if experimental:
+            # nvvfx must load the plugin's dependencies first.
+            import_module("tas_maxine_sm86").load(capability)
 
         self.model = VideoFrameGeneration(
             mode=VideoFrameGeneration.Mode[self.modeName], device=deviceIdx
