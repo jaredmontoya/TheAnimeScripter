@@ -249,6 +249,8 @@ def _applyImpliedFlags(args):
     which is late: the `--slowmo` and `--dynamic_scale` guards had already seen
     `interpolate=False` and silently switched themselves off.
     """
+    if getattr(args, "animation_aware", False):
+        args.scenechange = True
     if not getattr(args, "smooth_dedup", False):
         return
 
@@ -517,6 +519,27 @@ def _finalizeChain(args):
         )
 
     _checkResample(args)
+
+    if getattr(args, "animation_aware", False):
+        stages = [s for s in args.chain if s.kind == "interpolate"]
+        if standalone or len(stages) != 1:
+            raise CliValidationError("--animation_aware needs one --interpolate stage.")
+        stage = stages[0]
+        if stage.smooth or stage.settings.get("resample"):
+            raise CliValidationError(
+                "--animation_aware replaces --smooth_dedup and resample; "
+                "use --interpolate without either."
+            )
+        method = stage["method"]
+        if not method.startswith(("rife", "maxine-")) or method.rsplit("-", 1)[-1] in (
+            _NON_TORCH_INTERP_BACKENDS | {"rocm", "mps"}
+        ):
+            raise CliValidationError(
+                "--animation_aware requires CUDA RIFE or Maxine, e.g. "
+                "--interpolate rife4.26-ultra-kernel 2.5x."
+            )
+        if float(stage["factor"]) > 5:
+            raise CliValidationError("--animation_aware supports up to 5x.")
 
     # A backend that cannot run as two live instances: refused here, naming
     # the stages, rather than when the second driver is built.

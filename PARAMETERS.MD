@@ -21,7 +21,7 @@
 - [📁 Input and output](#-input-and-output)
 - **Stages** (run in the order you type them)
   - [🆙 Upscaling](#-upscaling)
-  - [⏩ Interpolation](#-interpolation) · [scene cuts](#scene-cut-aware-interpolation) · [smooth dedup](#smooth-deduplication) · [resampling](#resampling-re-timing-held-drawings)
+  - [⏩ Interpolation](#-interpolation) · [scene cuts](#scene-cut-aware-interpolation) · [animation timing](#animation-aware-timing) · [smooth dedup](#smooth-deduplication) · [resampling](#resampling-re-timing-held-drawings)
   - [🔧 Restoration](#-restoration)
   - [📏 Resizing](#-resizing)
 - **Standalone capabilities** (one per run)
@@ -384,6 +384,7 @@ Everything else warns and runs one frame at a time: `-directml`, `-openvino`, `-
 | `--dynamic_scale` | flag | off | - | **Re-pick the RIFE pyramid scale per frame pair** (0.5 / 1.0 / 2.0) from how much the pair changed. RIFE on CUDA, ROCm and MPS only; switched off with a warning on TensorRT, DirectML, OpenVINO, NCNN, `distildrba*` and `rife4.26-ultra` |
 | `--static_step` | flag | off | - | **Force a static timestep** for RIFE on CUDA/ROCm. Switched off when the factor is not a whole number |
 | `--interpolate_resample` | int | 0 | 0-6 | **Re-time held drawings** (inline: `resample=N`; the flag alone means 2). See [Resampling](#resampling-re-timing-held-drawings) |
+| `--animation_aware` | flag | off | one CUDA RIFE or Maxine stage, up to 5x | **Experimental [animation timing](#animation-aware-timing)** for drawings held for two or three frames. Enables scene detection |
 | `--slowmo` | flag | off | - | **Slow motion**: keeps the source frame rate, so the video gets longer instead of smoother. Audio is dropped. Needs an interpolation |
 
 > **💡 Where to start:** `rife4.25` or `rife4.26` for quality, `rife4.22-lite` on weaker GPUs, and the `-kernel` (RTX 30+) or `-tensorrt` variants for speed. On Apple Silicon use `rife4.6-mps` or `rife4.25-mps`.
@@ -435,6 +436,23 @@ Interpolating across a hard scene cut produces a melted, ghosted frame. With `--
 | `transnetv2`, `omnishotcut` (and `transnetv2-rocm`, `omnishotcut-rocm`) | The [`--autoclip`](#-auto-clip-scene-detection) detectors. They scan the whole input once before the first frame, so the run starts later. `omnishotcut` holds only at hard cuts, not inside dissolves |
 
 Without a CUDA/ROCm GPU the `-cuda`/`-rocm` pair detectors fall back to `ssim`/`mse`, and `maxxvit-tensorrt` to `maxxvit-directml`. `--scenechange_method` was removed: write the detector on the flag itself.
+
+### Animation-aware timing
+
+```sh
+tas --input episode.mkv --interpolate rife4.26-ultra-kernel 2.5x \
+  --animation_aware --scenechange --encode_method x264_animation_10bit --bit_depth 16bit
+```
+
+In a run like `A A A B B B C`, ordinary interpolation holds A still, then squeezes the move to B into the last source interval. `--animation_aware` looks ahead for that rhythm and spreads the move over the three intervals instead. Unlike `--smooth_dedup`, it tracks detail across adjacent drawings to estimate whether the movement is gaining or losing speed. It uses even spacing when the tracks disagree. It never feeds an inbetween back into the model.
+
+The output uses the same time grid and frame count as ordinary interpolation. A repeated drawing can be replaced at its original time; a new drawing is kept when its time falls on the grid. At 2.5x, only every second source tick falls on the grid. Long holds, isolated changes and single-frame flashes have separate hold checks. A detected cut stops the lookahead and switches shots without generating a transition.
+
+If the same outlines move on both the quiet frames and the drawing changes, the controller keeps them on one timing curve. When a held character moves over a separately moving background, it can instead combine two interpolation passes. It checks which pixels keep moving during both holds to keep the background on its original timing, including near the character's outline.
+
+This is a timing heuristic, not object segmentation. It can miss small gestures, mistake a purposeful short hold for movement, or leave rapid action stepped when the detector sees too many cuts. Watch for doubled edges where the two passes meet. It uses more memory and can be slower than plain interpolation. Check a short trim first.
+
+Use one `--interpolate` with CUDA RIFE (plain or `-kernel`) or Maxine, without `--smooth_dedup` or `resample`. Maxine's own shot detector can still hold a fast move. Neither backend reliably tracks limbs across large jumps or occlusions. Scene detection is implicit; `--scenechange METHOD` still selects the detector. In JSON, set `"animation_aware": true` at the top level. The log reports counts of held, one-, two- and three-frame intervals; `mixed` and `eased` are subsets.
 
 ### Smooth deduplication
 

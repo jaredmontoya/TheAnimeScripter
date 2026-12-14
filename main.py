@@ -375,6 +375,7 @@ class VideoProcessor:
         # Opt-in: --smooth_dedup / --scenechange detectors judge the next frame
         # on their own thread while the interpolation driver runs this one.
         self.detectAhead: bool = bool(getattr(args, "detect_ahead", False))
+        self.animationAware = getattr(args, "animation_aware", False)
         if getattr(args, "low_cpu", False):
             from src.infra.hostWait import enableLowCpuWait
 
@@ -637,6 +638,7 @@ class VideoProcessor:
                 # run a frame ahead on their own thread, overlapping the
                 # interpolation driver (more FPS for a little VRAM and CPU).
                 detectAhead=getattr(self, "detectAhead", False),
+                animationAware=self.animationAware,
             )
             self.pipeline = pipeline
             self._checkRingMemory(pipeline)

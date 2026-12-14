@@ -830,6 +830,13 @@ def _addInterpolationOptions(argParser):
         **childFlag(),
     )
     interpolationGroup.add_argument(
+        "--animation_aware",
+        action="store_true",
+        help="Plan motion across drawings on twos and threes, preserving holds "
+        "and cuts. Experimental; use one CUDA RIFE or Maxine stage without "
+        "--smooth_dedup or resampling. Enables --scenechange.",
+    )
+    interpolationGroup.add_argument(
         "--slowmo",
         action="store_true",
         help="Enable slow motion interpolation, this will slow down the video instead of increasing the frame rate",

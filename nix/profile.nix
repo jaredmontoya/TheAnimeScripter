@@ -157,6 +157,7 @@ in
     ensureFFMPEG()
     assert Path(weightsDir) == Path.home() / ".local/share/theanimescripter/weights"
     PY
+    PYTHONPATH=${source} python ${./check_cadence.py}
     frames=$(ffprobe -v error -select_streams v:0 -show_entries stream=nb_frames -of csv=p=0 output.mp4)
     test "$frames" -ge 20
     test "$frames" -le 40

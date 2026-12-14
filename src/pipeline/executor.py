@@ -552,11 +552,23 @@ class ExpandNode(_Node):
         *,
         smoothDedup=False,
         smoothDedupMaxSpan=0,
+        animationAware=False,
         maskedSink=None,
         outShape=(0, 0),
     ):
         past, future = getattr(driver, "temporalWindow", (0, 0))
-        super().__init__(name, (past, future), downstream, outShape)
+        demand = (past, future)
+        self.cadence = None
+        if animationAware:
+            from src.interpolate.cadence import WINDOW, Cadence
+
+            if smoothDedup or future:
+                raise ValueError(
+                    "Animation timing needs an unfiltered two-frame driver"
+                )
+            self.cadence = Cadence()
+            demand = WINDOW
+        super().__init__(name, demand, downstream, outShape)
         self.driver = driver
         self.factorNum = int(factorNum)
         self.factorDen = int(factorDen)
@@ -566,10 +578,9 @@ class ExpandNode(_Node):
         # A driver that declares a future neighbour is handed it as an argument.
         self.takesNext = future > 0
         # Whether _run may take its short path for a gap without a cut: not
-        # with a mask (its positions and anchor are per gap). Decided here, like
-        # the plans below: a plain gap does not read maskedSink or the factor
-        # again, so neither may be set later.
-        self._plainGaps = maskedSink is None
+        # with a mask (its positions and anchor are per gap) or animation
+        # timing (every centre must advance the drawing analysis).
+        self._plainGaps = maskedSink is None and self.cadence is None
         # What gapPlan owes a gap one source frame wide. A whole factor owes
         # the same frames every time; any other factor repeats every factorDen
         # source frames, so its plans are kept by phase.
@@ -602,7 +613,7 @@ class ExpandNode(_Node):
 
     def _run(self, centre, /, past=(), following=None, ahead=()) -> None:
         if centre.isCut or not self._plainGaps:
-            self._runGap(centre, following)
+            self._runGap(centre, following, past, ahead)
             return
         span = 1
         if centre.dupsBefore and self.smoothDedup:
@@ -714,7 +725,7 @@ class ExpandNode(_Node):
             self._phasePlans[phase] = plan
         return plan[0], list(plan[1]), plan[2]
 
-    def _runGap(self, centre, following) -> None:
+    def _runGap(self, centre, following, past=(), ahead=()) -> None:
         """Any gap: plan it, hold or drive its frames, write the centre if it is
         on the output grid."""
         nextFrame = None if following is None else following.frame
@@ -723,6 +734,12 @@ class ExpandNode(_Node):
         # still has to be seeded, and the gap before it is the normal first one.
         isCut = centre.isCut and self._lastFed is not None
         dups = centre.dupsBefore if self.smoothDedup else 0
+        timing = None
+        if self.cadence is not None:
+            timing = self.cadence.advance(centre, ahead)
+            if timing is None:
+                return  # the next drawing owns these slots
+            dups = timing.span - 1
         curPos = prevPos + 1 + dups
         span = curPos - prevPos
         # The output grid is anchored on the first frame this expander receives
@@ -741,6 +758,14 @@ class ExpandNode(_Node):
         # ``maxSpan`` source frames, and only those are interpolated. The held
         # head and the driven tail together own exactly the gap's slots.
         driveFrames, driveTimesteps = framesToInsert, timesteps
+        if timing is not None and (isCut or timing.hold):
+            # Switch on the source tick or its last off-grid stand-in rather
+            # than advancing the cut to the start of the preceding interval.
+            holdFromPrev = framesToInsert - int(not onGrid and framesToInsert > 0)
+        elif timing is not None and span > 1:
+            assert timesteps is not None  # gapPlan always spells out a wide gap
+            method = getattr(self.driver, "interpolateMethod", "")
+            driveTimesteps = [timing.warp(t, method) for t in timesteps]
         if not isCut and self.smoothDedup and self.maxSpan and span > self.maxSpan:
             gridSplit = gridCur - self.maxSpan
             holdFromPrev = slotsThrough(gridPrev, gridSplit, num, den)
@@ -758,9 +783,29 @@ class ExpandNode(_Node):
         if memos:
             self._clearMemos()
         try:
-            if isCut:
+            if isCut or (timing is not None and timing.hold):
                 fromCurrent = self._emitHeldGap(centre, framesToInsert, holdFromPrev)
                 self.driver.cacheFrameReset(centre.frame)
+            elif timing is not None and timing.mask is not None:
+                from src.interpolate.cadence import renderMixed
+
+                assert self._lastFed is not None  # a mixed gap starts at an anchor
+                slots = (self._lastFed, *past[1 - span :], centre)
+                if self.maskedSink is not None:
+                    self._maskPositions = tuple(
+                        sorted({p for slot in slots for p in _slotPositions(slot)})
+                    )
+                renderMixed(
+                    self.driver,
+                    self._gapSink(centre),
+                    [s.frame for s in slots],
+                    timing.mask,
+                    driveTimesteps,
+                    gridPrev,
+                    num,
+                    den,
+                )
+                fromCurrent = 0
             else:
                 if holdFromPrev:
                     self._emitHeldGap(centre, holdFromPrev, holdFromPrev)
@@ -807,11 +852,15 @@ class ExpandNode(_Node):
             self._emitHeld(centre.frame, centre, cut=centre.isCut and index == 0)
         return fromCurrent
 
-    def _drive(self, centre, nextFrame, framesToInsert, timesteps) -> None:
+    def _gapSink(self, centre):
         sink = self._sink
         if self.maskedSink is not None:
             anchor = centre.frame if self.takesNext else self._maskAnchor
             sink = self.maskedSink.bind(sink, anchor, self._maskPositions)
+        return sink
+
+    def _drive(self, centre, nextFrame, framesToInsert, timesteps) -> None:
+        sink = self._gapSink(centre)
         if self.takesNext:
             self.driver(centre.frame, nextFrame, sink, framesToInsert, timesteps)
         else:
@@ -1262,6 +1311,7 @@ class Pipeline:
         half: bool = False,
         collectLimit: int = 32,
         detectAhead: bool = False,
+        animationAware: bool = False,
     ):
         self.plan = plan
         self.half = half
@@ -1280,7 +1330,12 @@ class Pipeline:
             if index > 0 and plan.units[index - 1].kind == "smooth-dedup":
                 precedingDetector = drivers.get(plan.units[index - 1].name)
             node = self._build(
-                unit, drivers, downstream, maskedSinkFactory, precedingDetector
+                unit,
+                drivers,
+                downstream,
+                maskedSinkFactory,
+                precedingDetector,
+                animationAware,
             )
             node.inShape = (unit.inWidth, unit.inHeight)
             node.kind = unit.kind
@@ -1340,7 +1395,14 @@ class Pipeline:
         self._detecting = self._prefix is not None
 
     @staticmethod
-    def _build(unit, drivers, downstream, maskedSinkFactory, precedingDetector):
+    def _build(
+        unit,
+        drivers,
+        downstream,
+        maskedSinkFactory,
+        precedingDetector,
+        animationAware=False,
+    ):
         name = unit.name
         kind = unit.kind
         outShape = (unit.outWidth, unit.outHeight)
@@ -1365,6 +1427,7 @@ class Pipeline:
                 factor.denominator,
                 downstream,
                 smoothDedup=smooth,
+                animationAware=animationAware,
                 smoothDedupMaxSpan=int(spec["maxSpan"]) if smooth else 0,
                 maskedSink=maskedSinkFactory() if maskedSinkFactory else None,
                 outShape=outShape,
@@ -1529,8 +1592,11 @@ class Pipeline:
         if self._ahead is not None:
             # The detector prefix already ended on its thread.
             self._entry.end()
-            return
-        self.head.end()
+        else:
+            self.head.end()
+        for node in self.nodes:
+            if isinstance(node, ExpandNode) and node.cadence is not None:
+                node.cadence.report()
 
     def close(self) -> None:
         """Stop the detect-ahead thread, if one runs. Safe to call more than once."""
