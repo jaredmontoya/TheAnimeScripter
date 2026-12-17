@@ -520,7 +520,10 @@ def _finalizeChain(args):
 
     _checkResample(args)
 
-    if getattr(args, "animation_aware", False):
+    animationAware = getattr(args, "animation_aware", False)
+    if getattr(args, "motion_guard", False) and not animationAware:
+        raise CliValidationError("--motion_guard requires --animation_aware.")
+    if animationAware:
         stages = [s for s in args.chain if s.kind == "interpolate"]
         if standalone or len(stages) != 1:
             raise CliValidationError("--animation_aware needs one --interpolate stage.")

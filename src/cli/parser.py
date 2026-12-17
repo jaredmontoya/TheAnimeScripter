@@ -837,6 +837,12 @@ def _addInterpolationOptions(argParser):
         "--smooth_dedup or resampling. Enables --scenechange.",
     )
     interpolationGroup.add_argument(
+        "--motion_guard",
+        action="store_true",
+        help="Experimental: recover fast-moving flat shapes lost in generated "
+        "frames. Requires --animation_aware with CUDA RIFE or Maxine.",
+    )
+    interpolationGroup.add_argument(
         "--slowmo",
         action="store_true",
         help="Enable slow motion interpolation, this will slow down the video instead of increasing the frame rate",

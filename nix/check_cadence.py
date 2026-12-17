@@ -12,6 +12,9 @@ from src.interpolate.cadence import (
     _support,
     renderMixed,
 )
+from src.interpolate.maxine import MaxineInterpolate
+from src.interpolate.motionGuard import renderGuarded
+from src.interpolate.motionLinks import findCrossing, findLinks
 from src.io.frameWindow import FrameSlot
 from src.pipeline.executor import ExpandNode
 
@@ -39,9 +42,16 @@ class Sink(list):
         pass
 
 
-def expand(frames, cuts=(), factor=(5, 2)):
+def expand(frames, cuts=(), factor=(5, 2), guard=False, driver=None):
     out = Sink()
-    node = ExpandNode("interpolate", LinearDriver(), *factor, out, animationAware=True)
+    node = ExpandNode(
+        "interpolate",
+        LinearDriver() if driver is None else driver,
+        *factor,
+        out,
+        animationAware=True,
+        motionGuard=guard,
+    )
     for i, frame in enumerate(frames):
         node.put(FrameSlot(frame, isCut=i in cuts, sourcePos=i + 1))
     node.end()
@@ -102,10 +112,282 @@ def checkExposureBoundary():
     assert _refineMask(mask, drift, [f + 50 for f in drift]) is mask
 
 
+def checkMotionGuard():
+    # A red disc and a green tile travel in opposite directions. A linear
+    # dissolve loses both; recover their paths without endpoint ghosts.
+    y, x = torch.meshgrid(torch.arange(160), torch.arange(256), indexing="ij")
+
+    def drawing(t):
+        image = torch.zeros(1, 3, 160, 256)
+        image[0, 0, (x - 60 - 96 * t) ** 2 + (y - 40) ** 2 < 12**2] = 1
+        image[0, 1, 105:125, 180 - int(64 * t) : 204 - int(64 * t)] = 1
+        return image
+
+    a, b = drawing(0), drawing(1)
+    driver = LinearDriver()
+    driver.cacheFrameReset(a)
+    out = Sink()
+    assert renderGuarded(driver, out, a, b, 3, None) == 2
+    assert len(out) == 3 and driver.anchor is b
+    for i, frame in enumerate(out, 1):
+        assert frame[0, 0, 40, 60 + 24 * i] > 0.99
+        assert frame[0, 1, 115, 192 - 16 * i] > 0.99
+        assert frame[0, 0, 40, 60] < 0.01 and frame[0, 0, 40, 156] < 0.01
+        assert torch.equal(frame[..., :8], a[..., :8])
+
+    class CompleteDriver(LinearDriver):
+        def __call__(self, frame, sink, count, steps):
+            sink.put(mid)
+            self.anchor = frame
+
+    # The model already got it right: no second pass or compositing.
+    mid = drawing(0.5)
+    out = Sink()
+    assert renderGuarded(CompleteDriver(), out, a, b, 1, None) == 0
+    assert out[0] is mid
+    # Don't repair a real exit or transplant one half of a mixed layer.
+    for target, mask in [(torch.zeros_like(b), None), (b, np.zeros((2, 2), "f"))]:
+        driver.cacheFrameReset(a)
+        out = Sink()
+        assert renderGuarded(driver, out, a, target, 1, None, mask) == 0
+        assert torch.equal(out[0], torch.lerp(a, target, 0.5))
+    frames = expand([a, b], factor=(2, 1), guard=True)
+    assert frames[0] is a and frames[2] is b and frames[1][0, 0, 40, 108] > 0.99
+    frames = expand([a, b], cuts=[1], factor=(2, 1), guard=True)
+    assert torch.equal(frames[1], a)
+
+    # On a mixed gap protect only the top shape. The lower one must still
+    # be rendered at the unmodified adjacent-frame time. The first path
+    # uses explicit (non-uniform) drawing times on the fractional grid.
+    driver.cacheFrameReset(a)
+    out = Sink()
+    mask = np.zeros((160, 256), "f")
+    mask[:80] = 1
+    steps = [0.125, 0.375, 0.5, 0.875]
+    assert (
+        renderMixed(driver, out, [a, a, b], mask, steps, 0, 5, 2, motionGuard=True) == 1
+    )
+    assert len(out) == 4 and driver.anchor is b
+    for i, t in enumerate(steps):
+        assert out[i][0, 0, 40, 60 + int(96 * t)] > 0.99
+        assert abs(out[i][0, 1, 115, 128] - max(0, (i + 1) * 0.4 - 1)) < 1e-5
+
+    # A row of alternating, differently tinted boxes can produce a
+    # mutual best match even when the boxes trade places (e.g. credits).
+    boxes = torch.zeros_like(a)
+    boxes[0, 0, 80:96, 80:96] = 1
+    boxes[0, 1, 80:96, 130:146] = 1
+    swapped = boxes[:, [1, 0, 2]]
+    driver.cacheFrameReset(boxes)
+    out = Sink()
+    assert renderGuarded(driver, out, boxes, swapped, 1, None) == 0
+    assert torch.equal(out[0], torch.lerp(boxes, swapped, 0.5))
+
+    # A passing occluder across the path of a small object is not a blank
+    # background on which it's safe to reconstruct the missing detail.
+    mid = torch.zeros_like(a)
+    mid[:, 2, :, 70:180] = 1
+    out = Sink()
+    assert renderGuarded(CompleteDriver(), out, a, b, 1, None) == 0
+    assert out[0] is mid
+
+
+def checkGuardOptions():
+    from src.cli.config import CliConfig
+    from src.cli.parser import _buildParser
+    from src.cli.validator import CliValidationError, _applyImpliedFlags, _finalizeChain
+
+    parser = _buildParser(".")
+
+    def parse(tokens):
+        args = CliConfig.fromArgs(parser.parse_args(tokens), parser, tokens).args
+        _applyImpliedFlags(args)
+        _finalizeChain(args)
+        return args
+
+    for method in ("maxine-low", "maxine-medium", "maxine-high", "rife4.26-kernel"):
+        opts = ["--interpolate", method, "2.5x", "--motion_guard"]
+        args = parse([*opts, "--animation_aware"])
+        assert args.scenechange and args.motion_guard
+        assert args.chain[0]["method"] == method
+        try:
+            parse(opts)
+        except CliValidationError as exc:
+            assert "--motion_guard requires --animation_aware" in str(exc)
+        else:
+            raise AssertionError("Motion guard without animation timing")
+
+
+def checkMaxineHolds():
+    class HoldingDriver(LinearDriver):
+        holdsEndpoint = staticmethod(MaxineInterpolate.holdsEndpoint)
+
+        def __init__(self, holdPass):
+            self.holdPass = holdPass
+            self.calls = 0
+
+        def __call__(self, frame, sink, count, steps):
+            self.calls += 1
+            if self.holdPass == self.calls:
+                # The SDK can repeat either input, rounded to RGB8.
+                for t in steps:
+                    source = self.anchor if t <= 0.5 else frame
+                    sink.put((source * 255).round() / 255)
+                self.anchor = frame
+            else:
+                super().__call__(frame, sink, count, steps)
+
+    a = torch.full((1, 3, 144, 256), 0.1)
+    b = a.clone()
+    a[:, 0, 60:84, 64:88] = 1
+    b[:, 0, 60:84, 150:174] = 1
+    # Distinguish the two clean background plates even after inpainting.
+    b[:, :, :10] = 0.4
+    assert not MaxineInterpolate.holdsEndpoint(a, a, a)
+    assert MaxineInterpolate.holdsEndpoint(b, a, b)
+    steps = [0.2, 0.5, 0.8]
+    for hold in (0, 1, 2):
+        driver = HoldingDriver(hold)
+        driver.cacheFrameReset(a)
+        out = Sink()
+        repairs = renderGuarded(driver, out, a, b, 3, steps)
+        assert repairs == int(not hold)
+        assert driver.calls == (1 if hold == 1 else 2)
+        assert driver.anchor is b and len(out) == 3
+        if hold:
+            expected = Sink()
+            reference = HoldingDriver(hold)
+            reference.cacheFrameReset(a)
+            reference(b, expected, 3, steps)
+            assert all(torch.equal(x, y) for x, y in zip(out, expected, strict=True))
+
+
+def checkRotatingPart():
+    # A green bar with a blue tip swings about a translating root. The
+    # tip alone is also a valid compact match, but its chord misses the arc.
+    yy, xx = np.mgrid[:192, :224]
+
+    def drawing(t):
+        x, y = xx - (80 + 16 * t), yy - 64
+        angle = t * np.pi / 2
+        u, v = np.cos(angle), np.sin(angle)
+        along, across = x * u + y * v, y * u - x * v
+        image = torch.zeros(1, 3, 192, 224)
+        image[0, 1, (along >= 0) & (along <= 60) & (abs(across) <= 8)] = 1
+        image[0, 2, (along - 72) ** 2 + across**2 < 9**2] = 1
+        return image
+
+    a, b = drawing(0), drawing(1)
+    steps = [0.2, 0.5, 0.75]
+    driver = LinearDriver()
+    driver.cacheFrameReset(a)
+    out = Sink()
+    assert renderGuarded(driver, out, a, b, len(steps), steps) == 1
+    assert driver.anchor is b
+    for t, frame in zip(steps, out, strict=True):
+        expected = drawing(t)
+        for channel in (1, 2):
+            part = expected[0, channel].bool()
+            assert frame[0, channel, part].mean() > 0.85
+        # Follow the full length, including the attachment to the root.
+        r = np.arange(4, 57, 4)
+        x = np.rint(80 + 16 * t + r * np.cos(t * np.pi / 2)).astype(int)
+        y = np.rint(64 + r * np.sin(t * np.pi / 2)).astype(int)
+        assert frame[0, 1, y, x].min() > 0.9
+    assert out[1][0, 2, 100, 124] < 0.01  # no second tip on the chord
+
+    class ArcDriver(LinearDriver):
+        def __call__(self, frame, sink, count, steps):
+            sink.put(mid)
+            self.anchor = frame
+
+    mid = drawing(0.5)
+    out = Sink()
+    assert renderGuarded(ArcDriver(), out, a, b, 1, None) == 0
+    assert out[0] is mid
+
+    # In a mixed gap the arc sweeps outside both endpoint silhouettes.
+    # Protect the moving ink but not the entire surrounding rectangle.
+    mask = np.ones((192, 224), "f")
+    mask[107:125, 130:149] = 0
+    driver.cacheFrameReset(a)
+    out = Sink()
+    times = [0.2, 0.5, 0.6, 0.8]
+    assert (
+        renderMixed(driver, out, [a, a, b], mask, times, 0, 5, 2, motionGuard=True) == 1
+    )
+    assert out[1][0, 2, 115, 139] > 0.95
+    mask.fill(0)
+    driver.cacheFrameReset(a)
+    assert renderGuarded(driver, Sink(), a, b, 1, None, mask) == 0
+
+
+def checkCrossing():
+    # Two tips of the same colour approach one another. Only restore
+    # the second one if its narrow band is still visible in the model pass.
+    yy, xx = np.mgrid[:196, :240]
+
+    def pair(y, other):
+        image = np.zeros((196, 240, 3), "uint8")
+        image[y - 8 : y + 9, 93:148, 1] = 255
+        image[(xx - 164) ** 2 + (yy - y) ** 2 < 10**2, 2] = 255
+        image[other - 10 : other + 11, 76:113, 1] = 255
+        image[other - 11 : other + 12, 113:122, 0] = 255
+        image[(xx - 135) ** 2 + (yy - other) ** 2 < 9**2, 2] = 255
+        return image
+
+    images = [pair(56, 163), pair(119, 142)]
+    (match,) = findLinks(images, None)
+    a, b, labels = match
+    crossing = findCrossing(a, b, images, labels)
+    assert crossing is not None
+    mid = pair(88, 152)
+    assert crossing.locate(mid, 0.5) is None
+    mid[:, :, 2] = 0
+    assert np.allclose(crossing.locate(mid, 0.5), [117, 152], atol=1)
+    mid[:, :, 0] = 0
+    assert crossing.locate(mid, 0.5) is None
+    # The second tip is already near the other endpoint. Matching it to
+    # the swinging tip would reverse their identities.
+    assert not list(findLinks([pair(56, 149), images[1]], None))
+
+
+def checkAmbiguousParts():
+    def drawing(y, width):
+        image = np.zeros((160, 192, 3), "uint8")
+        image[y - 9 : y + 10, 60:125, 1] = 255
+        image[y - 10 : y + 11, 128 : 128 + width, 2] = 255
+        return image
+
+    # Equal travel to two identical tips: a round trip alone would pick
+    # whichever one happened to be labelled first.
+    first = drawing(80, 20)
+    second = drawing(35, 20)
+    assert list(findLinks([first, second], None))
+    assert not list(findLinks([first, second | drawing(125, 20)], None))
+
+    # A thin band across the shaft is not a free end. Don't transplant a
+    # sleeve while leaving whatever is beyond its cuff behind.
+    images = [drawing(y, 7) for y in (50, 110)]
+    assert list(findLinks(images, None))
+    a, b = [torch.from_numpy(image).permute(2, 0, 1)[None] / 255 for image in images]
+    driver = LinearDriver()
+    driver.cacheFrameReset(a)
+    out = Sink()
+    assert renderGuarded(driver, out, a, b, 1, None) == 0
+    assert torch.equal(out[0], torch.lerp(a, b, 0.5))
+
+
 def main():
     torch.set_num_threads(1)
     checkLocalMotion()
     checkExposureBoundary()
+    checkMotionGuard()
+    checkGuardOptions()
+    checkMaxineHolds()
+    checkRotatingPart()
+    checkCrossing()
+    checkAmbiguousParts()
     texture = torch.rand(1, 3, 96, 160, generator=torch.Generator().manual_seed(7))
     a = texture * 0.4 + 0.3
     b, c, d = (a.roll(x, 3) for x in (3, 9, 18))

@@ -385,6 +385,7 @@ Everything else warns and runs one frame at a time: `-directml`, `-openvino`, `-
 | `--static_step` | flag | off | - | **Force a static timestep** for RIFE on CUDA/ROCm. Switched off when the factor is not a whole number |
 | `--interpolate_resample` | int | 0 | 0-6 | **Re-time held drawings** (inline: `resample=N`; the flag alone means 2). See [Resampling](#resampling-re-timing-held-drawings) |
 | `--animation_aware` | flag | off | one CUDA RIFE or Maxine stage, up to 5x | **Experimental [animation timing](#animation-aware-timing)** for drawings held for two or three frames. Enables scene detection |
+| `--motion_guard` | flag | off | `--animation_aware` with CUDA RIFE or Maxine | [Recover fast-moving details](#motion-guard-experimental) that disappear between drawings |
 | `--slowmo` | flag | off | - | **Slow motion**: keeps the source frame rate, so the video gets longer instead of smoother. Audio is dropped. Needs an interpolation |
 
 > **💡 Where to start:** `rife4.25` or `rife4.26` for quality, `rife4.22-lite` on weaker GPUs, and the `-kernel` (RTX 30+) or `-tensorrt` variants for speed. On Apple Silicon use `rife4.6-mps` or `rife4.25-mps`.
@@ -453,6 +454,24 @@ If the same outlines move on both the quiet frames and the drawing changes, the 
 This is a timing heuristic, not object segmentation. It can miss small gestures, mistake a purposeful short hold for movement, or leave rapid action stepped when the detector sees too many cuts. Watch for doubled edges where the two passes meet. It uses more memory and can be slower than plain interpolation. Check a short trim first.
 
 Use one `--interpolate` with CUDA RIFE (plain or `-kernel`) or Maxine, without `--smooth_dedup` or `resample`. Maxine's own shot detector can still hold a fast move. Neither backend reliably tracks limbs across large jumps or occlusions. Scene detection is implicit; `--scenechange METHOD` still selects the detector. In JSON, set `"animation_aware": true` at the top level. The log reports counts of held, one-, two- and three-frame intervals; `mixed` and `eased` are subsets.
+
+#### Motion guard (experimental)
+
+```bash
+tas --input episode.mp4 --interpolate rife4.26-ultra-kernel 2.5x \
+  --animation_aware --motion_guard
+
+tas --input episode.mp4 --interpolate maxine-high 2.5x \
+  --animation_aware --motion_guard
+```
+
+Use this when a moving detail fades out and reappears in a different position. The guard matches patches of flat colour between the original drawings and checks the generated frame nearest the midpoint. For a long shape with a contrasting tip, such as a sleeve and hand, it checks both the straight path and the arc around the moving attachment point. If the detail is missing, it estimates translation, rotation and scale, interpolates the background again with the shape removed, and composites the original artwork along the path. It leaves the original drawings, cuts and planned holds alone. No extra weights are required.
+
+This works best on distinctive shapes such as particles, debris or a solid-coloured part of a moving figure. It does not estimate a skeleton or draw new poses. A second hand crossing the first can sometimes be recovered if its cuff stays visible, but the guard cannot reliably distinguish a real occlusion from a lost detail. Repeated patterns, credits, complex turns and textured backgrounds can cause missed matches, stray patches or blurred edges. Check a short trim first.
+
+Matching runs on the CPU. Repairs use extra GPU memory and a second pass with the **same** interpolation model. All three Maxine modes work without loading RIFE.
+
+In JSON use `"motion_guard": true` alongside `"animation_aware": true`. Omit `--motion_guard` to keep the original animation-aware output.
 
 ### Smooth deduplication
 

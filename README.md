@@ -110,6 +110,10 @@ tas --input episode.mp4 --smooth_dedup --scenechange
 # Experimental CUDA RIFE timing across drawings on twos and threes
 tas --input episode.mp4 --interpolate rife4.26-ultra-kernel 2.5x --animation_aware
 
+# Recover fast-moving shapes that fade between drawings with CUDA RIFE or Maxine
+tas --input episode.mp4 --interpolate rife4.26-ultra-kernel 2.5x --animation_aware --motion_guard
+tas --input episode.mp4 --interpolate maxine-high 2.5x --animation_aware --motion_guard
+
 # Chain restorers, encode 10-bit
 tas --input old_show.mkv --restore deh264_real anime1080fixer --encode_method x265_10bit
 

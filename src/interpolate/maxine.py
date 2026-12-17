@@ -35,8 +35,8 @@ class MaxineInterpolate:
       - Inputs are two (3, H, W) float32 CUDA frames; output is the same shape
       - Input dimensions are fixed at load()
       - Ada / Blackwell GPUs (Hopper on Linux); experimental SM86 on Nix
-      - On a pair it detects as a shot change, the SDK skips interpolation and
-        returns the current frame -- the same hold --scenechange produces.
+      - On a pair it detects as a shot change, the SDK can skip interpolation
+        and return an endpoint instead.
 
     Every slot goes through the SDK's explicit-timestep mode: it covers the
     gap planner's fractional and --smooth_dedup timesteps as well as the
@@ -144,6 +144,19 @@ class MaxineInterpolate:
         # No feature cache to re-seed: the SDK takes both endpoints every call.
         self._stage(self.I0, frame)
         self.firstRun = False
+
+    @staticmethod
+    def holdsEndpoint(sample, left, right):
+        """Don't animate isolated details over a shot held by the SDK.
+
+        Explicit-timestep mode returns an image, not a cut flag. A hold
+        reproduces either input up to RGB8 rounding, even for FP16 inputs.
+        Identical background plates are safe to composite over.
+        """
+        tolerance = 1 / 255
+        a = (sample - left).abs().amax()
+        b = (sample - right).abs().amax()
+        return bool((a <= tolerance) ^ (b <= tolerance))
 
     @torch.inference_mode()
     def __call__(self, frame, interpQueue, framesToInsert: int = 1, timesteps=None):

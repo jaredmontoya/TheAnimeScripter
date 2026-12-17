@@ -553,12 +553,14 @@ class ExpandNode(_Node):
         smoothDedup=False,
         smoothDedupMaxSpan=0,
         animationAware=False,
+        motionGuard=False,
         maskedSink=None,
         outShape=(0, 0),
     ):
         past, future = getattr(driver, "temporalWindow", (0, 0))
         demand = (past, future)
         self.cadence = None
+        self.motionGuard = motionGuard
         if animationAware:
             from src.interpolate.cadence import WINDOW, Cadence
 
@@ -795,7 +797,7 @@ class ExpandNode(_Node):
                     self._maskPositions = tuple(
                         sorted({p for slot in slots for p in _slotPositions(slot)})
                     )
-                renderMixed(
+                repairs = renderMixed(
                     self.driver,
                     self._gapSink(centre),
                     [s.frame for s in slots],
@@ -804,7 +806,29 @@ class ExpandNode(_Node):
                     gridPrev,
                     num,
                     den,
+                    motionGuard=self.motionGuard,
                 )
+                if repairs and self.cadence is not None:
+                    self.cadence.counts["recovered shapes"] += repairs
+                fromCurrent = 0
+            elif (
+                self.motionGuard
+                and self.cadence is not None
+                and self._lastFed is not None
+                and driveFrames
+            ):
+                from src.interpolate.motionGuard import renderGuarded
+
+                repairs = renderGuarded(
+                    self.driver,
+                    self._gapSink(centre),
+                    self._lastFed.frame,
+                    centre.frame,
+                    driveFrames,
+                    driveTimesteps,
+                )
+                if repairs:
+                    self.cadence.counts["recovered shapes"] += repairs
                 fromCurrent = 0
             else:
                 if holdFromPrev:
@@ -1312,6 +1336,7 @@ class Pipeline:
         collectLimit: int = 32,
         detectAhead: bool = False,
         animationAware: bool = False,
+        motionGuard: bool = False,
     ):
         self.plan = plan
         self.half = half
@@ -1336,6 +1361,7 @@ class Pipeline:
                 maskedSinkFactory,
                 precedingDetector,
                 animationAware,
+                motionGuard,
             )
             node.inShape = (unit.inWidth, unit.inHeight)
             node.kind = unit.kind
@@ -1402,6 +1428,7 @@ class Pipeline:
         maskedSinkFactory,
         precedingDetector,
         animationAware=False,
+        motionGuard=False,
     ):
         name = unit.name
         kind = unit.kind
@@ -1428,6 +1455,7 @@ class Pipeline:
                 downstream,
                 smoothDedup=smooth,
                 animationAware=animationAware,
+                motionGuard=motionGuard,
                 smoothDedupMaxSpan=int(spec["maxSpan"]) if smooth else 0,
                 maskedSink=maskedSinkFactory() if maskedSinkFactory else None,
                 outShape=outShape,

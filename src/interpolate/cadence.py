@@ -339,11 +339,11 @@ class _Collector:
         self.frames.append(frame)
 
 
-def renderMixed(driver, sink, frames, mask, steps, pos, num, den):
+def renderMixed(driver, sink, frames, mask, steps, pos, num, den, *, motionGuard=False):
     """Use the ordinary adjacent-frame path outside the re-timed region.
 
     Both paths render straight from the original frames on the same global
-    grid. Never run RIFE on a generated inbetween. Reuse one model, restoring
+    grid. Never interpolate a generated inbetween. Reuse one model, restoring
     its anchor before the second pass; both passes finish on the same B.
     """
     base = _Collector()
@@ -354,14 +354,40 @@ def renderMixed(driver, sink, frames, mask, steps, pos, num, den):
             base.put(frame)
     driver.cacheFrameReset(frames[0])
     retimed = _Collector()
-    driver(frames[-1], retimed, len(steps), steps)
+    coverage = []
+    repairs = 0
+    if motionGuard and steps:
+        from src.interpolate.motionGuard import renderGuarded
+
+        repairs = renderGuarded(
+            driver,
+            retimed,
+            frames[0],
+            frames[-1],
+            len(steps),
+            steps,
+            mask,
+            coverage=coverage,
+        )
+    else:
+        driver(frames[-1], retimed, len(steps), steps)
     device = frames[0].device
     weight = torch.from_numpy(mask).to(device=device)[None, None]
     weight = F.interpolate(
         weight, size=frames[0].shape[-2:], mode="bilinear", align_corners=False
     )
-    for original, new in zip(base.frames, retimed.frames, strict=True):
-        out = torch.lerp(original.to(new.dtype), new, weight.to(new.dtype))
+    for i, (original, new) in enumerate(zip(base.frames, retimed.frames, strict=True)):
+        # A long part may sweep across pixels of background that it did
+        # not cover at either anchor. Protect only this frame's silhouette.
+        blend = weight
+        if coverage:
+            ink = torch.from_numpy(coverage[i]).to(device=device)[None, None]
+            ink = F.interpolate(
+                ink, size=weight.shape[-2:], mode="bilinear", align_corners=False
+            )
+            blend = torch.maximum(weight, ink)
+        out = torch.lerp(original.to(new.dtype), new, blend.to(new.dtype))
         if device.type == "cuda":
             torch.cuda.current_stream(device).synchronize()
         sink.put(out)
+    return repairs
