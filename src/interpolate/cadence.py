@@ -175,6 +175,7 @@ class Gap:
     end: float = 1.0
     mask: np.ndarray | None = None
     slowPan: float = 0.0
+    motionSupport: float = 0.0
 
     def warp(self, t, method=""):
         # Cubic Hermite with fixed endpoints (0, 1). Bounded slopes keep the
@@ -259,6 +260,9 @@ def _plan(previous, anchor, ahead, changes, onset, lastSpan):
     valid &= np.linalg.norm(moved - points, axis=1) > 1
     if valid.sum() < 6:
         return gap
+    # Fraction of candidate corners that both move and track back to
+    # their origin. Static background matches must not count as motion.
+    gap.motionSupport = float(valid.mean())
     points, moved = points[valid], moved[valid]
     direction = moved - points
     if shared:
@@ -339,7 +343,19 @@ class _Collector:
         self.frames.append(frame)
 
 
-def renderMixed(driver, sink, frames, mask, steps, pos, num, den, *, motionGuard=False):
+def renderMixed(
+    driver,
+    sink,
+    frames,
+    mask,
+    steps,
+    pos,
+    num,
+    den,
+    *,
+    motionGuard=False,
+    motionSupport=0.0,
+):
     """Use the ordinary adjacent-frame path outside the re-timed region.
 
     Both paths render straight from the original frames on the same global
@@ -368,6 +384,7 @@ def renderMixed(driver, sink, frames, mask, steps, pos, num, den, *, motionGuard
             steps,
             mask,
             coverage=coverage,
+            motionSupport=motionSupport,
         )
     else:
         driver(frames[-1], retimed, len(steps), steps)

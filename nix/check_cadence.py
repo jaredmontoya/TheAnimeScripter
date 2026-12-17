@@ -218,6 +218,122 @@ def checkGuardOptions():
             raise AssertionError("Motion guard without animation timing")
 
 
+def checkContinuousMotion():
+    class Recorder(LinearDriver):
+        def __init__(self):
+            self.continuous = []
+
+        def renderContinuous(self, frame, sink, count, steps):
+            self.continuous.append(count)
+            self(frame, sink, count, steps)
+
+    a = torch.rand(1, 3, 96, 160, generator=torch.Generator().manual_seed(7))
+    a = a * 0.4 + 0.3
+    b, c = a.roll(3, 3), a.roll(9, 3)
+    frames = [a, a, a, b, b, b, c]
+    for sequence, guard, cuts in (
+        (frames, False, ()),
+        ([a, b, c], True, ()),
+        (frames, True, (3,)),
+    ):
+        model = Recorder()
+        expand(sequence, cuts=cuts, guard=guard, driver=model)
+        assert not model.continuous
+    model = Recorder()
+    expand(frames, guard=True, driver=model)
+    assert model.continuous == [7, 7] and model.anchor is c
+
+    # Only the retimed pass and its cleaned background get the override.
+    # The adjacent-frame pass must retain the ordinary detector.
+    a = torch.zeros(1, 3, 144, 256)
+    b = a.clone()
+    a[:, 0, 60:84, 64:88] = 1
+    b[:, 0, 60:84, 150:174] = 1
+    for confirmed in (False, True):
+        model = Recorder()
+        model.cacheFrameReset(a)
+        out = Sink()
+        repairs = renderMixed(
+            model,
+            out,
+            [a, a, b],
+            np.ones((2, 2), "f"),
+            [0.2, 0.4, 0.6, 0.8],
+            0,
+            5,
+            2,
+            motionGuard=True,
+            motionSupport=0.5 if confirmed else 0.0,
+        )
+        assert repairs == 1 and model.anchor is b and len(out) == 4
+        assert model.continuous == ([4, 4] if confirmed else [])
+
+
+def checkInterruptedMotion():
+    class SnapDriver(LinearDriver):
+        holdsEndpoint = staticmethod(MaxineInterpolate.holdsEndpoint)
+        resolveHolds = staticmethod(MaxineInterpolate.resolveHolds)
+
+        def __init__(self, pattern):
+            self.pattern = pattern
+            self.retries = 0
+
+        def __call__(self, frame, sink, count, steps):
+            for flag, t in zip(self.pattern, steps, strict=True):
+                if flag == ".":
+                    sink.put(torch.lerp(self.anchor, frame, t))
+                else:
+                    sink.put(self.anchor if flag == "A" else frame)
+            self.anchor = frame
+
+        def renderContinuous(self, frame, sink, count, steps):
+            assert self.anchor is a and frame is b
+            self.retries += 1
+            super().__call__(frame, sink, count, steps)
+
+    a = torch.zeros(1, 3, 64, 96)
+    b = torch.ones_like(a)
+    # Reversals and extended stalls are observable even when static
+    # scenery dominates tracking. Preserve edge rounding and real holds.
+    for pattern, expected in (
+        ("A.B.B", "retry"),
+        ("..A..", "retry"),
+        ("..AB..B", "retry"),
+        ("AAAA...", "retry"),
+        ("...BB", "retry"),
+        ("A...B", "A...B"),
+        ("AABBB", "AABBB"),
+        ("AA.BB", "AA.BB"),
+        ("AAB.", "AABB"),
+        (".ABB", "AABB"),
+        ("..", ".."),
+        ("AB", "AB"),
+    ):
+        count = len(pattern)
+        steps = [(i + 0.5) / count for i in range(count)]
+        steps[1] += 0.01
+        mixed = np.ones((2, 2), "f")
+        for mask, support in ((None, 0.0), (mixed, 0.2), (mixed, 0.4)):
+            driver = SnapDriver(pattern)
+            driver.cacheFrameReset(a)
+            out = Sink()
+            repairs = renderGuarded(
+                driver, out, a, b, count, steps, mask, motionSupport=support
+            )
+            assert repairs == 0
+            assert driver.retries == int(expected == "retry")
+            assert driver.anchor is b and len(out) == count
+            flags = "." * count if driver.retries else expected
+            for frame, flag, t in zip(out, flags, steps, strict=True):
+                if flag == ".":
+                    assert torch.equal(frame, torch.lerp(a, b, t))
+                else:
+                    assert frame is (a if flag == "A" else b)
+
+    frames = [a, a, a, a]
+    assert not MaxineInterpolate.resolveHolds(frames, a, a)
+
+
 def checkMaxineHolds():
     class HoldingDriver(LinearDriver):
         holdsEndpoint = staticmethod(MaxineInterpolate.holdsEndpoint)
@@ -384,6 +500,8 @@ def main():
     checkExposureBoundary()
     checkMotionGuard()
     checkGuardOptions()
+    checkContinuousMotion()
+    checkInterruptedMotion()
     checkMaxineHolds()
     checkRotatingPart()
     checkCrossing()

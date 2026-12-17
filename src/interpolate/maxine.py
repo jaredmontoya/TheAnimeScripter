@@ -55,6 +55,7 @@ class MaxineInterpolate:
         self.width = width
         self.height = height
         self.modeName = self._parseMode(interpolateMethod)
+        self._continuousModel = None
 
         checker = CudaChecker()
         if not checker.cudaAvailable or checker.rocmAvailable:
@@ -111,14 +112,8 @@ class MaxineInterpolate:
             # nvvfx must load the plugin's dependencies first.
             import_module("tas_maxine_sm86").load(capability)
 
-        self.model = VideoFrameGeneration(
-            mode=VideoFrameGeneration.Mode[self.modeName], device=deviceIdx
-        )
-        self.model.input_width = self.width
-        self.model.input_height = self.height
-
         try:
-            self.model.load()
+            self.model = self._loadEffect(VideoFrameGeneration, automatic=True)
         except Exception as e:
             logging.error(f"NVIDIA frame generation load failed: {e}")
             raise
@@ -129,6 +124,40 @@ class MaxineInterpolate:
         self.I1 = torch.zeros_like(self.I0)
 
         self.firstRun = True
+
+    def _loadEffect(self, effect, *, automatic):
+        model = effect(
+            mode=effect.Mode[self.modeName],
+            device=self.device.index or 0,
+            automatic_shot_change_detection_enabled=automatic,
+        )
+        model.input_width = self.width
+        model.input_height = self.height
+        model.load()
+        return model
+
+    def renderContinuous(self, frame, sink, count, steps):
+        """TAS has already confirmed motion across a drawing exposure.
+
+        Maxine can classify timesteps of the same pair differently, snapping
+        back to an endpoint mid-move. Shot detection is a load-time option,
+        so cache a second SDK effect, sharing the driver's source anchors.
+        """
+        if self._continuousModel is None:
+            from nvvfx import VideoFrameGeneration
+
+            try:
+                self._continuousModel = self._loadEffect(
+                    VideoFrameGeneration, automatic=False
+                )
+            except RuntimeError as error:
+                logging.warning(
+                    "Maxine: cannot load continuous-motion effect; "
+                    "keeping automatic shot detection: %s",
+                    error,
+                )
+                self._continuousModel = self.model
+        self._render(self._continuousModel, frame, sink, count, steps)
 
     def _stage(self, target, frame):
         expected = (1, 3, self.height, self.width)
@@ -146,20 +175,54 @@ class MaxineInterpolate:
         self.firstRun = False
 
     @staticmethod
-    def holdsEndpoint(sample, left, right):
-        """Don't animate isolated details over a shot held by the SDK.
-
-        Explicit-timestep mode returns an image, not a cut flag. A hold
-        reproduces either input up to RGB8 rounding, even for FP16 inputs.
-        Identical background plates are safe to composite over.
-        """
+    def _endpoint(sample, left, right):
+        """-1 for the left drawing, +1 for the right, 0 for neither or both."""
         tolerance = 1 / 255
         a = (sample - left).abs().amax()
         b = (sample - right).abs().amax()
-        return bool((a <= tolerance) ^ (b <= tolerance))
+        return (b <= tolerance).to(torch.int8) - (a <= tolerance).to(torch.int8)
+
+    @classmethod
+    def holdsEndpoint(cls, sample, left, right):
+        """A shot hold reproduces one input up to RGB8 rounding.
+
+        Identical background plates are safe to composite over.
+        """
+        return bool(cls._endpoint(sample, left, right))
+
+    @classmethod
+    def resolveHolds(cls, frames, left, right):
+        """Resolve shot detection once for the pair, before emitting any slots.
+
+        Explicit-timestep mode gives us an image, not a shot flag. A single
+        copy at either edge can be rounding. Interior copies among generated
+        poses can reverse motion or stall it until a sudden catch-up.
+        """
+        if len(frames) < 3:
+            return False
+        # Reduce on the GPU; only transfer one small vector per pair.
+        roles = torch.stack([cls._endpoint(f, left, right) for f in frames]).tolist()
+        if not any(roles[1:-1]):
+            return False
+        poses = roles.count(0)
+        if poses >= 2:
+            return True  # retry the entire pair with one continuous renderer
+        if poses == 1:
+            # With only one generated sample there's no motion track to
+            # justify overriding a cut. Suppress an excursion outside the
+            # A -> B switch, but keep a genuine A -> pose -> B sequence.
+            i = roles.index(0)
+            if i and roles[i - 1] == 1:
+                frames[i] = frames[i - 1]
+            elif i + 1 < len(roles) and roles[i + 1] == -1:
+                frames[i] = frames[i + 1]
+        return False
+
+    def __call__(self, frame, interpQueue, framesToInsert: int = 1, timesteps=None):
+        self._render(self.model, frame, interpQueue, framesToInsert, timesteps)
 
     @torch.inference_mode()
-    def __call__(self, frame, interpQueue, framesToInsert: int = 1, timesteps=None):
+    def _render(self, model, frame, interpQueue, framesToInsert, timesteps):
         if self.firstRun:
             self._stage(self.I0, frame)
             self.firstRun = False
@@ -169,7 +232,7 @@ class MaxineInterpolate:
 
         stream = torch.cuda.current_stream(self.device)
         for i in range(framesToInsert):
-            result = self.model.run_at_timestep(
+            result = model.run_at_timestep(
                 self.I0,
                 self.I1,
                 interpolateTimestep(i, framesToInsert, timesteps),

@@ -807,6 +807,7 @@ class ExpandNode(_Node):
                     num,
                     den,
                     motionGuard=self.motionGuard,
+                    motionSupport=timing.motionSupport,
                 )
                 if repairs and self.cadence is not None:
                     self.cadence.counts["recovered shapes"] += repairs
@@ -814,6 +815,7 @@ class ExpandNode(_Node):
             elif (
                 self.motionGuard
                 and self.cadence is not None
+                and timing is not None
                 and self._lastFed is not None
                 and driveFrames
             ):
@@ -826,6 +828,7 @@ class ExpandNode(_Node):
                     centre.frame,
                     driveFrames,
                     driveTimesteps,
+                    motionSupport=timing.motionSupport,
                 )
                 if repairs:
                     self.cadence.counts["recovered shapes"] += repairs

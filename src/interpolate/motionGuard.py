@@ -399,8 +399,21 @@ def _overlap(a, b, layer):
     ]
 
 
-def renderGuarded(driver, sink, left, right, count, steps, mask=None, *, coverage=None):
+def renderGuarded(
+    driver,
+    sink,
+    left,
+    right,
+    count,
+    steps,
+    mask=None,
+    *,
+    coverage=None,
+    motionSupport=0.0,
+):
     """Test the actual inbetween nearest half-time. Never process anchors."""
+    continuous = getattr(driver, "renderContinuous", None)
+    render = continuous if motionSupport >= 0.5 and continuous else driver
     times = [interpolateTimestep(i, count, steps) for i in range(count)]
     sources = (left, right)
     images = (_preview(left), _preview(right))
@@ -420,12 +433,28 @@ def renderGuarded(driver, sink, left, right, count, steps, mask=None, *, coverag
             )
         ]
     links = list(findLinks(images, region))
-    if not pairs and not links:
-        driver(right, sink, count, steps)
+    # Moving corners can confirm a pan, but their absence doesn't rule
+    # out a moving subject against a detailed stationary background.
+    resolve = getattr(driver, "resolveHolds", None)
+    if render is not driver or continuous is None or count < 3:
+        resolve = None
+    if not pairs and not links and not resolve:
+        render(right, sink, count, steps)
         return 0
 
     base = _Collector()
-    driver(right, base, count, steps)
+    render(right, base, count, steps)
+    if resolve and resolve(base.frames, *sources):
+        # Reuse the original drawings and the exact schedule for the
+        # entire pair, including any subsequent background repair.
+        base.frames.clear()
+        driver.cacheFrameReset(left)
+        render = continuous
+        render(right, base, count, steps)
+    if not pairs and not links:
+        for frame in base.frames:
+            sink.put(frame)
+        return 0
     mid = min(range(count), key=lambda i: abs(times[i] - 0.5))
     sample = _preview(base.frames[mid])
     layers = []
@@ -468,7 +497,17 @@ def renderGuarded(driver, sink, left, right, count, steps, mask=None, *, coverag
             layers.append(link)
     if 0 < len(layers) <= 3:
         repairs = _renderLayers(
-            driver, sink, sources, steps, times, mid, base, images, layers, coverage
+            driver,
+            render,
+            sink,
+            sources,
+            steps,
+            times,
+            mid,
+            base,
+            images,
+            layers,
+            coverage,
         )
         if repairs:
             return repairs
@@ -478,11 +517,10 @@ def renderGuarded(driver, sink, left, right, count, steps, mask=None, *, coverag
 
 
 def _renderLayers(
-    driver, sink, sources, steps, times, mid, base, images, layers, coverage
+    driver, render, sink, sources, steps, times, mid, base, images, layers, coverage
 ):
-    # Maxine can hold either endpoint independently of TAS scene detection.
-    # Removing a shape can change that decision, so check both passes before
-    # emitting any frames or coverage. On a hold, keep the original pass.
+    # Don't animate an isolated detail over a frozen scene. Check both
+    # passes before emitting any frames or coverage.
     holdsEndpoint = getattr(driver, "holdsEndpoint", None)
     if holdsEndpoint and holdsEndpoint(base.frames[mid], *sources):
         return 0
@@ -499,8 +537,11 @@ def _renderLayers(
     plates = [_plate(*args) for args in zip(sources, images, masks, strict=True)]
     background = _Collector()
     driver.cacheFrameReset(plates[0])
-    driver(plates[1], background, len(times), steps)
+    render(plates[1], background, len(times), steps)
     driver.cacheFrameReset(sources[1])
+    resolve = getattr(driver, "resolveHolds", None)
+    if render is driver and resolve and resolve(background.frames, *plates):
+        return 0  # Do not paste moving artwork over a stuttering plate.
     if holdsEndpoint and holdsEndpoint(background.frames[mid], *plates):
         return 0
     ends = np.maximum(*masks)
